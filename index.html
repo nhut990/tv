@@ -5,8 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="referrer" content="no-referrer">
 <title>IPTV Player - All In One</title>
-<script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
-<script src="https://cdn.jsdelivr.net/npm/mpegts.js@latest/dist/mpegts.js"></script>
 <style>
   :root {
     --bg: #0c0e13;
@@ -317,8 +315,26 @@
 
 <script>
 const M3U_URL = 'https://raw.githubusercontent.com/nhut990/All-In-One-IPTV/main/http-iptv.m3u';
-const LAST_CHANNEL_KEY = 'iptv_last_channel_v1';
 const ERROR_CHECK_DELAY_MS = 9000;
+
+// Nạp thư viện: ưu tiên bản mới nhất, nếu lỗi thì lùi về bản ghim cố định
+function loadScript(urls) {
+  return urls.reduce((chain, url) => chain.catch(() => new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = url;
+    s.onload = resolve;
+    s.onerror = () => { s.remove(); reject(); };
+    document.head.appendChild(s);
+  })), Promise.reject());
+}
+loadScript([
+  'https://cdn.jsdelivr.net/npm/hls.js@latest',
+  'https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js'
+]).catch(() => {});
+loadScript([
+  'https://cdn.jsdelivr.net/npm/mpegts.js@latest/dist/mpegts.js',
+  'https://cdn.jsdelivr.net/npm/mpegts.js@1.7.3/dist/mpegts.js'
+]).catch(() => {});
 
 const video = document.getElementById('video');
 const channelList = document.getElementById('channelList');
@@ -423,21 +439,6 @@ function parseM3U(text) {
   return list;
 }
 
-function saveLastChannel(ch) {
-  try {
-    localStorage.setItem(LAST_CHANNEL_KEY, JSON.stringify({ name: ch.name, url: ch.url }));
-  } catch {}
-}
-
-function getSavedChannel() {
-  try {
-    const raw = localStorage.getItem(LAST_CHANNEL_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
 function renderChannels(filterText = '', filterGroup = '') {
   // Tìm không phân biệt dấu/hoa thường, nhiều từ không cần đúng thứ tự
   const words = normalizeText(filterText).trim().split(/\s+/).filter(Boolean);
@@ -455,7 +456,7 @@ function renderChannels(filterText = '', filterGroup = '') {
   }
 
   channelList.innerHTML = filtered.map((ch) => {
-    const realIdx = channels.indexOf(ch);
+    const realIdx = ch._idx;
     const activeClass = currentChannel && currentChannel.url === ch.url && currentChannel.name === ch.name ? 'active' : '';
     const logoHtml = ch.logo
       ? `<div class="channel-logo-wrap"><img src="${escapeHtml(ch.logo)}" loading="lazy" onerror="this.parentElement.style.display='none'" alt=""></div>`
@@ -472,13 +473,13 @@ function renderChannels(filterText = '', filterGroup = '') {
     `;
   }).join('');
 
-  channelList.querySelectorAll('.channel-item').forEach(el => {
-    el.addEventListener('click', () => {
-      const idx = parseInt(el.dataset.idx, 10);
-      playChannel(channels[idx], el, { autoPlay: true });
-    });
-  });
 }
+
+channelList.addEventListener('click', (e) => {
+  const el = e.target.closest('.channel-item');
+  if (!el) return;
+  playChannel(channels[parseInt(el.dataset.idx, 10)], el, { autoPlay: true });
+});
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
@@ -508,10 +509,11 @@ function scheduleDelayedErrorCheck(sessionId, name, url) {
 }
 
 function startHlsJs(url, name, sessionId, autoPlay) {
+  let netRetries = 0, mediaRetries = 0;
   hls = new Hls({
     enableWorker: true,
-    lowLatencyMode: true,
-    startLevel: 0
+    lowLatencyMode: false,
+    startLevel: -1
   });
   hls.loadSource(url);
   hls.attachMedia(video);
@@ -532,7 +534,14 @@ function startHlsJs(url, name, sessionId, autoPlay) {
 
   hls.on(Hls.Events.ERROR, (e, data) => {
     if (sessionId !== playSessionId) return;
-    if (data.fatal) {
+    if (!data.fatal) return;
+    if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 2) {
+      netRetries++;
+      hls.startLoad();
+    } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+      mediaRetries++;
+      hls.recoverMediaError();
+    } else {
       fallbackPlay(url, name, sessionId, autoPlay);
     }
   });
@@ -543,7 +552,6 @@ function playChannel(ch, el, { autoPlay = true } = {}) {
   playSessionId += 1;
   const sessionId = playSessionId;
   currentChannel = ch;
-  saveLastChannel(ch);
 
   document.querySelectorAll('.channel-item').forEach(x => x.classList.remove('active'));
   if (el) {
@@ -650,7 +658,8 @@ async function loadPlaylist() {
     if (channels.length === 0) throw new Error('Không tìm thấy kênh nào');
 
     // Tạo chuỗi tìm kiếm đã bỏ dấu cho từng kênh
-    channels.forEach(c => {
+    channels.forEach((c, i) => {
+      c._idx = i;
       c._search = normalizeText(c.name + ' ' + c.group);
     });
 
@@ -665,7 +674,11 @@ async function loadPlaylist() {
   }
 }
 
-searchInput.addEventListener('input', () => renderChannels(searchInput.value, groupFilter.value));
+let searchTimer = null;
+searchInput.addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => renderChannels(searchInput.value, groupFilter.value), 150);
+});
 groupFilter.addEventListener('change', () => renderChannels(searchInput.value, groupFilter.value));
 document.getElementById('btnReload').addEventListener('click', loadPlaylist);
 
