@@ -126,9 +126,7 @@
     border: 1px solid transparent;
     transition: background 0.15s, border-color 0.15s;
   }
-  .channel-item:hover {
-    background: var(--panel-2);
-  }
+  .channel-item:hover { background: var(--panel-2); }
   .channel-item.active {
     background: var(--accent-soft);
     border-color: rgba(56, 189, 248, 0.35);
@@ -282,12 +280,8 @@
       border-right: none;
       border-top: 1px solid var(--border);
     }
-    #nowPlaying {
-      padding: 8px 12px;
-    }
-    #nowPlayingText {
-      font-size: 12.5px;
-    }
+    #nowPlaying { padding: 8px 12px; }
+    #nowPlayingText { font-size: 12.5px; }
   }
 </style>
 </head>
@@ -315,7 +309,7 @@
     <button id="btnReload" title="Tải lại danh sách">↻ Tải lại</button>
   </div>
   <div id="searchBox">
-    <input type="text" id="search" placeholder="Tìm tên kênh...">
+    <input type="text" id="search" placeholder="Tìm tên kênh (có dấu / không dấu)...">
     <select id="groupFilter"><option value="">Tất cả nhóm</option></select>
   </div>
   <div id="channelList"><div class="list-msg">Đang tải danh sách...</div></div>
@@ -382,6 +376,16 @@ function resetQualitySelect() {
   qualitySelect.disabled = true;
 }
 
+// Chuẩn hóa chuỗi: bỏ dấu tiếng Việt, đ -> d, chữ thường
+function normalizeText(s) {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase();
+}
+
 function parseM3U(text) {
   const lines = text.split(/\r?\n/);
   const list = [];
@@ -435,9 +439,10 @@ function getSavedChannel() {
 }
 
 function renderChannels(filterText = '', filterGroup = '') {
-  const q = filterText.trim().toLowerCase();
+  // Tìm không phân biệt dấu/hoa thường, nhiều từ không cần đúng thứ tự
+  const words = normalizeText(filterText).trim().split(/\s+/).filter(Boolean);
   const filtered = channels.filter(ch => {
-    const matchText = !q || ch.name.toLowerCase().includes(q) || ch.group.toLowerCase().includes(q);
+    const matchText = words.every(w => ch._search.includes(w));
     const matchGroup = !filterGroup || ch.group === filterGroup;
     return matchText && matchGroup;
   });
@@ -644,21 +649,17 @@ async function loadPlaylist() {
     channels = parseM3U(text);
     if (channels.length === 0) throw new Error('Không tìm thấy kênh nào');
 
+    // Tạo chuỗi tìm kiếm đã bỏ dấu cho từng kênh
+    channels.forEach(c => {
+      c._search = normalizeText(c.name + ' ' + c.group);
+    });
+
     const groups = [...new Set(channels.map(c => c.group))].sort((a, b) => a.localeCompare(b, 'vi'));
     groupFilter.innerHTML = '<option value="">Tất cả nhóm (' + channels.length + ')</option>' +
       groups.map(g => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join('');
 
+    // Không tự mở kênh nào, để người dùng tự chọn
     renderChannels(searchInput.value, groupFilter.value);
-
-    // Khôi phục kênh đã xem gần nhất (chỉ nạp nguồn, không ép autoPlay để tránh trình duyệt chặn âm thanh)
-    const saved = getSavedChannel();
-    if (saved && !currentChannel) {
-      const matched = channels.find(c => c.url === saved.url && c.name === saved.name) || channels.find(c => c.url === saved.url);
-      if (matched) {
-        const activeEl = channelList.querySelector(`.channel-item[data-idx="${channels.indexOf(matched)}"]`);
-        playChannel(matched, activeEl, { autoPlay: false });
-      }
-    }
   } catch (err) {
     channelList.innerHTML = `<div class="list-msg err">Lỗi tải danh sách:<br>${escapeHtml(err.message)}</div>`;
   }
